@@ -18,6 +18,7 @@ package measurement
 
 import (
 	"fmt"
+	"slices"
 	"sync"
 
 	"k8s.io/perf-tests/clusterloader2/pkg/config"
@@ -80,13 +81,22 @@ func (mm *measurementManager) Execute(methodName string, identifier string, para
 	config.ClusterVersion = *clusterVersion
 
 	summaries, err := measurementInstance.Execute(config)
-	mm.summaries = append(mm.summaries, summaries...)
+	mm.addSummaries(summaries)
 	return err
 }
 
-// GetSummaries returns collected summaries.
+// Measurements in the same step run concurrently and share this slice.
+func (mm *measurementManager) addSummaries(summaries []Summary) {
+	mm.lock.Lock()
+	defer mm.lock.Unlock()
+	mm.summaries = append(mm.summaries, summaries...)
+}
+
+// GetSummaries returns a snapshot of the collected summaries.
 func (mm *measurementManager) GetSummaries() []Summary {
-	return mm.summaries
+	mm.lock.Lock()
+	defer mm.lock.Unlock()
+	return slices.Clone(mm.summaries)
 }
 
 // Dispose disposes measurement instances.

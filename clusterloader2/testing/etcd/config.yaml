@@ -20,6 +20,17 @@
 {{$duration := DefaultParam .CL2_ETCD_BENCHMARK_DURATION "15m"}}
 {{$endpoints := DefaultParam .CL2_ETCD_ENDPOINTS "http://etcd-cluster-0:2379"}}
 
+# Quoted overrides like "false" and "0" are nonempty strings in templates.
+{{$clientMetrics := Lowercase (printf "%v" (DefaultParam .CL2_ETCD_CLIENT_METRICS false))}}
+{{$getQps := AddFloat (DefaultParam .CL2_ETCD_GET_QPS 0)}}
+{{$listQps := AddFloat (DefaultParam .CL2_ETCD_LIST_QPS 0)}}
+
+# A unique job label keeps samples from earlier runs out of these queries.
+{{$clientGroup := ""}}
+{{if or (eq $clientMetrics "true" "1") $getQps $listQps}}
+{{$clientGroup = Concat "benchmark-write-" (RandData 8)}}
+{{end}}
+
 name: etcd-write-throughput
 namespace:
   number: 1
@@ -48,6 +59,7 @@ steps:
   module:
     path: modules/init/config.yaml
     params:
+      clientGroup: "{{$clientGroup}}"
       endpoints: "{{$endpoints}}"
       qps: {{$initQps}}
       keyCount: {{$keyCount}}
@@ -61,6 +73,9 @@ steps:
     path: modules/writer/config.yaml
     params:
       action: create
+      clientGroup: "{{$clientGroup}}"
+      getQps: {{$getQps}}
+      listQps: {{$listQps}}
       replicas: {{$writerReplicas}}
       endpoints: "{{$endpoints}}"
       qps: {{$writerQps}}
@@ -76,6 +91,10 @@ steps:
     path: modules/measurements.yaml
     params:
       action: start
+      clientGroup: "{{$clientGroup}}"
+      getQps: {{$getQps}}
+      listQps: {{$listQps}}
+      writerReplicas: {{$writerReplicas}}
 
 - name: Run etcd write throughput benchmark duration
   measurements:
@@ -89,10 +108,17 @@ steps:
     path: modules/measurements.yaml
     params:
       action: gather
+      clientGroup: "{{$clientGroup}}"
+      getQps: {{$getQps}}
+      listQps: {{$listQps}}
+      writerReplicas: {{$writerReplicas}}
 
 - name: Teardown etcd write workload generators
   module:
     path: modules/writer/config.yaml
     params:
       action: delete
+      clientGroup: "{{$clientGroup}}"
+      getQps: {{$getQps}}
+      listQps: {{$listQps}}
       replicas: 0

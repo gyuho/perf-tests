@@ -1,6 +1,8 @@
 {{$image := DefaultParam .CL2_BENCHMARK_IMAGE "gcr.io/k8s-staging-perf-tests/perf-tests-util/request-benchmark:v0.0.23"}}
 {{$imagePullPolicy := DefaultParam .CL2_IMAGE_PULL_POLICY "IfNotPresent"}}
 {{$endpoints := DefaultParam .Endpoints "http://etcd-cluster-0:2379"}}
+{{$reader := DefaultParam .Reader false}}
+{{$group := or .ClientGroup "benchmark-write"}}
 {{$qps := DefaultParam .Qps 100}}
 {{$keyCount := DefaultParam .KeyCount 150000}}
 {{$keyPrefix := DefaultParam .KeyPrefix "/registry/pods/default/pod-"}}
@@ -16,7 +18,7 @@ kind: Deployment
 metadata:
   name: {{.Name}}
   labels:
-    group: benchmark-write
+    group: {{$group}}
 spec:
   replicas: {{.Replicas}}
   selector:
@@ -26,23 +28,34 @@ spec:
     metadata:
       labels:
         name: {{.Name}}
-        group: benchmark-write
+        group: {{$group}}
     spec:
       containers:
-      - name: etcd-writer
+      - name: {{IfThenElse $reader "etcd-reader" "etcd-writer"}}
         image: {{$image}}
         imagePullPolicy: {{$imagePullPolicy}}
         args:
-        - etcd-put
+        - {{IfThenElse $reader "etcd-read" "etcd-put"}}
         - --endpoints={{$endpoints}}
+{{if $reader}}
+        - --get-qps={{.GetQps}}
+        - --list-qps={{.ListQps}}
+        - --list-page-size={{DefaultParam .CL2_ETCD_LIST_PAGE_SIZE 500}}
+{{else}}
         - --qps={{$qps}}
         - --concurrency=10
+{{end}}
         - --key-count={{$keyCount}}
         - --key-prefix={{$keyPrefix}}
+{{if not $reader}}
         - --payload-type={{$payloadType}}
         - --compact-interval={{$compactInterval}}
         - --compact-physical={{$compactPhysical}}
         - --defrag-interval={{$defragInterval}}
+{{end}}
+{{if .ClientGroup}}
+        - --metrics-address=:8080
+{{end}}
         ports:
         - name: metrics
           containerPort: 8080

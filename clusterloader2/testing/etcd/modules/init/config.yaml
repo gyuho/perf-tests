@@ -7,6 +7,7 @@
 {{$timeout := DefaultParam .timeout "15m"}}
 
 steps:
+{{if not .clientGroup}}
 - name: Start waiting for initial etcd keys job
   measurements:
   - Method: WaitForFinishedJobs
@@ -14,6 +15,7 @@ steps:
     Params:
       action: start
       labelSelector: group = benchmark-init
+{{end}}
 
 - name: Create initial etcd keys job
   phases:
@@ -34,11 +36,29 @@ steps:
 
 - name: Wait for initial etcd keys job to finish
   measurements:
+{{if .clientGroup}}
+  # WaitForFinishedJobs counts failed Jobs as finished. Reads need every key.
+  - Method: WaitForGenericK8sObjects
+    Identifier: WaitForEtcdInitJob
+    Params:
+      objectGroup: batch
+      objectVersion: v1
+      objectResource: jobs
+      labelSelector: group = benchmark-init
+      namespaceRange: {min: 1, max: 1}
+      successfulConditions: ["Complete=True"]
+      failedConditions: ["Failed=True"]
+      minDesiredObjectCount: 1
+      isFatal: true
+      refreshInterval: 1s
+      timeout: {{$timeout}}
+{{else}}
   - Method: WaitForFinishedJobs
     Identifier: WaitForEtcdInitJob
     Params:
       action: gather
       timeout: {{$timeout}}
+{{end}}
 
 - name: Delete initial etcd keys job
   phases:

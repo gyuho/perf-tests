@@ -3,6 +3,7 @@
 {{$action := DefaultParam .action "create"}}
 {{$namePrefix := DefaultParam .namePrefix "etcd-writer-"}}
 {{$replicas := DefaultParam .replicas 10}}
+{{$clients := $replicas}}
 {{$qps := DefaultParam .qps 100}}
 {{$keyCount := DefaultParam .keyCount 150000}}
 {{$payloadType := DefaultParam .payloadType "pod"}}
@@ -24,7 +25,7 @@ steps:
     Params:
       action: start
       checkIfPodsAreUpdated: true
-      labelSelector: group = benchmark-write
+      labelSelector: group = {{or .clientGroup "benchmark-write"}}
       operationTimeout: 5m
 
 - name: {{$action}} etcd writer generator deployment
@@ -35,9 +36,33 @@ steps:
       min: 1
       max: 1
     objectBundle:
+{{if .clientGroup}}
+    - basename: etcd-writer-monitor
+      objectTemplatePath: modules/writer/podmonitor.yaml
+      templateFillMap:
+        ClientGroup: {{.clientGroup}}
+{{end}}
+{{if or .getQps .listQps}}
+{{$clients = AddInt $replicas 1}}
+    # One reader keeps the target read rate independent of the writer count.
+    - basename: etcd-reader
+      objectTemplatePath: modules/writer/deployment.yaml
+      templateFillMap:
+        Reader: true
+        ClientGroup: {{.clientGroup}}
+        GetQps: {{DefaultParam .getQps 0}}
+        ListQps: {{DefaultParam .listQps 0}}
+        Replicas: {{IfThenElse (eq $action "create") 1 0}}
+        KeyCount: {{$keyCount}}
+        KeyPrefix: {{$keyPrefix}}
+        Endpoints: {{$endpoints}}
+{{end}}
     - basename: {{$namePrefix}}deploy
       objectTemplatePath: modules/writer/deployment.yaml
       templateFillMap:
+{{if .clientGroup}}
+        ClientGroup: {{.clientGroup}}
+{{end}}
         Replicas: {{$replicas}}
         Qps: {{$qps}}
         KeyCount: {{$keyCount}}
@@ -55,4 +80,14 @@ steps:
     - Identifier: WaitForRunningEtcdWriterDeployments
     Params:
       action: gather
+{{if and .clientGroup (eq $action "create")}}
+# Keep this in a separate step so pod startup doesn't use up the scrape timeout.
+- name: Wait for Prometheus to scrape all etcd clients
+  measurements:
+  - Method: WaitForPrometheusTargets
+    Identifier: WaitForEtcdClientScrapes
+    Params:
+      job: {{.clientGroup}}
+      minTargets: {{$clients}}
+{{end}}
 
