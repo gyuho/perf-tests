@@ -168,7 +168,12 @@ This is a barrier that waits until a requested amount of the time passes.
 - **WaitForGenericK8sObjects** \
 This is a barrier that waits until required number of k8s objects fulfill the required conditions.
 Those conditions can be specified as a list of requirements of `Type=Status` format, e.g.: `NodeReady=True`.
-In case of a timeout, the test continues to run, with an error being logged and the test marked as failed.
+By default, a failed wait marks the test as failed and CL2 runs the remaining steps.
+Set `isFatal: true` to stop the test if the wait fails.
+- **WaitForPrometheusTargets** \
+Waits for Prometheus to discover at least `minTargets` targets with the given `job` label
+and successfully scrape all matching targets. If the wait fails, CL2 stops the test.
+The default `timeout` is three minutes.
 
 ## Prometheus metrics
 

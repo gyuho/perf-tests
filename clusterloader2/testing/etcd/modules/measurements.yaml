@@ -111,6 +111,112 @@ steps:
         - Perc50
         - Avg
 
+{{if .clientGroup}}
+{{$job := .clientGroup}}
+  # time() changes at each step. Pin it to the measurement start so every
+  # step excludes the same warm-up samples.
+{{$windowStart := `last_over_time(vector(time())[1ms:1ms] @ end() offset %v)`}}
+  # With 5s scrapes, rate() and increase() stop extrapolating to the edge
+  # of the window at 5.5s (1.1 scrape intervals). This can skew p99 if
+  # one client's buckets cover less time than the others.
+{{$incomplete := `count_over_time(%[1]s[%%v]) unless (increase(%[1]s[%%v]) and timestamp(%[1]s) > time() - 5.5)`}}
+{{$atStart := `min_over_time((timestamp(%s) - scalar(%s) >= 0)[%%v:5s]) < 5.5`}}
+{{$clients := .writerReplicas}}
+{{$metric := "request_benchmark_etcd_put"}}
+{{$success := printf `%s_completed_total{job=%q,outcome="success"}` $metric $job}}
+{{$buckets := printf `%s_duration_seconds_bucket{job=%q}` $metric $job}}
+{{$infBucket := printf `%s_duration_seconds_bucket{job=%q,le="+Inf"}` $metric $job}}
+{{$bucketScrapes := printf `count_over_time(%s[%%v])` $buckets}}
+  - Identifier: EtcdClientPutLatency
+    Method: GenericPrometheusQuery
+    Params:
+      action: {{$action}}
+      enableViolations: true
+      metricName: EtcdClientPutLatency
+      metricVersion: v1
+      unit: s
+      queries:
+      # Each scrape includes every bucket. Check the first scrape once per
+      # client using +Inf, then compare scrape counts across its buckets.
+{{range $percentile := StringSplit "50,90,99"}}
+      - name: Perc{{$percentile}}
+        query: >-
+          histogram_quantile(0.{{$percentile}}, sum by (le) (increase({{$buckets}}[%v])))
+          unless on() (count by (le) (increase({{$buckets}}[%v])) != {{$clients}})
+          unless on() ({{printf $incomplete $buckets}})
+          and count({{printf $atStart $infBucket $windowStart}}) == {{$clients}}
+          unless on() (max without (le) ({{$bucketScrapes}}) != min without (le) ({{$bucketScrapes}}))
+        requireSamples: {{eq $percentile "99"}}
+{{end}}
+
+  - Identifier: EtcdClientPutRequests
+    Method: GenericPrometheusQuery
+    Params:
+      action: {{$action}}
+      enableViolations: true
+      metricName: EtcdClientPutRequests
+      metricVersion: v1
+      unit: requests
+      queries:
+      # Clients expose zero counts, so a missing counter means missing data.
+{{$names := StringSplit "Started,Succeeded,TimedOut,Canceled,OtherErrors"}}
+{{range $i, $outcome := StringSplit "started,success,timeout,canceled,error"}}
+{{$counter := printf `%s_started_total{job=%q}` $metric $job}}
+{{if ne $outcome "started"}}
+{{$counter = printf `%s_completed_total{job=%q,outcome=%q}` $metric $job $outcome}}
+{{end}}
+      - name: {{index $names $i}}
+        query: >-
+          sum(increase({{$counter}}[%v]))
+          and count(increase({{$counter}}[%v])) == {{$clients}}
+          unless on() ({{printf $incomplete $counter}})
+          and count({{printf $atStart $counter $windowStart}}) == {{$clients}}
+        requireSamples: true
+{{end}}
+      # Count only fresh samples. Prometheus can return a replaced pod's
+      # last value for five minutes if it never saw a stale marker.
+{{$inFlight := printf `%s_in_flight{job=%q}` $metric $job}}
+{{$fresh := printf `(timestamp(%s) > time() - 5) >= scalar(%s)` $inFlight $windowStart}}
+{{range $agg := StringSplit "Avg,Max"}}
+      - name: InFlight_{{$agg}}
+        query: >-
+          {{Lowercase $agg}}_over_time((
+            sum({{$inFlight}} and {{$fresh}})
+            and count({{$fresh}}) == {{$clients}}
+          )[%v:5s])
+{{end}}
+
+  - Identifier: EtcdClientPutThroughput
+    Method: GenericPrometheusQuery
+    Params:
+      action: {{$action}}
+      enableViolations: true
+      metricName: EtcdClientPutThroughput
+      metricVersion: v1
+      unit: ops/s
+      queries:
+      - name: PutThroughput_Avg
+        query: >-
+          sum(rate({{$success}}[%v]))
+          and count(rate({{$success}}[%v])) == {{$clients}}
+          unless on() ({{printf $incomplete $success}})
+          and count({{printf $atStart $success $windowStart}}) == {{$clients}}
+        requireSamples: true
+      # A 1m range can cover just 55s of scrapes and miss a completion.
+      # Compare counters a minute apart and skip gaps, resets and pod replacements.
+      # The extra second in [61s:5s] keeps all 13 steps, including both endpoints.
+{{$scrapes := printf `(timestamp(%s) > time() - 5)[61s:5s]` $success}}
+      - name: PutThroughput_Min
+        query: >-
+          min_over_time((
+            sum({{$success}} - {{$success}} offset 1m) / 60
+            and count(count_over_time({{$scrapes}})) == {{$clients}}
+            and min(count_over_time({{$scrapes}})) == 13
+            and min(min_over_time({{$scrapes}})) >= {{$windowStart}}
+            and sum(resets({{$success}}[61s:5s])) == 0
+          )[%v:5s])
+{{end}}
+
   # === Etcd Disk & Storage ===
   - Identifier: EtcdWalFsyncDuration
     Method: GenericPrometheusQuery

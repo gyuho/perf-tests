@@ -22,6 +22,7 @@ import (
 	_ "embed"
 	"flag"
 	"fmt"
+	"math"
 	"os"
 	"os/signal"
 	"strconv"
@@ -31,6 +32,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	clientv3 "go.etcd.io/etcd/client/v3"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -40,22 +42,46 @@ import (
 )
 
 const (
-	compactRevKey = "compact_rev_key"
+	compactRevKey        = "compact_rev_key"
+	defaultEtcdKeyCount  = 10000
+	defaultEtcdKeyPrefix = "/registry/pods/default/pod-"
 )
 
 //go:embed data/exemplar_pod.yaml
 var exemplarPodYAML []byte
 
+func parseEtcdFlags(fs *flag.FlagSet, args []string) ([]string, error) {
+	endpointsFlag := fs.String("endpoints", "http://localhost:2379", "Comma-separated list of etcd endpoints.")
+	if err := fs.Parse(args); err != nil {
+		return nil, err
+	}
+	// A positional argument stops flag parsing and can hide --total-writes.
+	if fs.NArg() != 0 {
+		return nil, fmt.Errorf("%s: unexpected argument %q", fs.Name(), fs.Arg(0))
+	}
+	endpoints := strings.Split(*endpointsFlag, ",")
+	for i, ep := range endpoints {
+		endpoints[i] = strings.TrimSpace(ep)
+		if endpoints[i] == "" {
+			return nil, fmt.Errorf("--endpoints contains an empty endpoint")
+		}
+	}
+	return endpoints, nil
+}
+
+func etcdKey(prefix string, index uint64) string {
+	return fmt.Sprintf("%s%08d", prefix, index)
+}
+
 func runEtcdPut(args []string) error {
 	fs := flag.NewFlagSet("etcd-put", flag.ExitOnError)
 	klog.InitFlags(fs)
 
-	endpointsStr := fs.String("endpoints", "http://localhost:2379", "Comma-separated list of etcd endpoints.")
 	qps := fs.Float64("qps", 100, "The target QPS limit for all requests (0 or negative for unthrottled).")
 	concurrency := fs.Int("concurrency", 10, "Number of concurrent writer goroutines.")
-	keyCount := fs.Int("key-count", 10000, "Number of distinct keys to mutate.")
+	keyCount := fs.Int("key-count", defaultEtcdKeyCount, "Number of distinct keys to mutate.")
 	totalWrites := fs.Int("total-writes", 0, "Total number of Put requests to execute before exiting (0 for continuous workload).")
-	keyPrefix := fs.String("key-prefix", "/registry/pods/default/pod-", "Prefix for target keys.")
+	keyPrefix := fs.String("key-prefix", defaultEtcdKeyPrefix, "Prefix for target keys.")
 	valSize := fs.Int("val-size", 0, "Total size of each value in bytes (for random payload-type).")
 	payloadType := fs.String("payload-type", "pod", "Payload type: 'pod' for realistic serialized Kubernetes Pod proto, 'random' for random bytes.")
 	compactInterval := fs.Duration("compact-interval", 150*time.Second, "Interval for background compaction simulating Kubernetes apiserver (0 to disable).")
@@ -64,18 +90,17 @@ func runEtcdPut(args []string) error {
 	dialTimeout := fs.Duration("dial-timeout", 5*time.Second, "Timeout for connecting to etcd cluster.")
 	requestTimeout := fs.Duration("request-timeout", 5*time.Second, "Timeout for each put request.")
 	maintenanceTimeout := fs.Duration("maintenance-timeout", 5*time.Minute, "Timeout for each compaction or defragmentation request.")
+	metricsAddress := fs.String("metrics-address", "", "Listen address for Prometheus PUT metrics (empty to disable).")
 
-	if err := fs.Parse(args); err != nil {
+	endpoints, err := parseEtcdFlags(fs, args)
+	if err != nil {
 		return err
 	}
-
-	endpoints := strings.Split(*endpointsStr, ",")
-	for i := range endpoints {
-		endpoints[i] = strings.TrimSpace(endpoints[i])
+	if math.IsNaN(*qps) || math.IsInf(*qps, 0) || *qps >= math.MaxInt {
+		return fmt.Errorf("--qps must be finite and less than %d", math.MaxInt)
 	}
-
-	if len(endpoints) == 0 || endpoints[0] == "" {
-		return fmt.Errorf("--endpoints must not be empty")
+	if *requestTimeout <= 0 {
+		return fmt.Errorf("--request-timeout must be positive")
 	}
 	if *concurrency <= 0 {
 		return fmt.Errorf("--concurrency must be > 0")
@@ -92,7 +117,7 @@ func runEtcdPut(args []string) error {
 	switch *payloadType {
 	case "pod":
 		if *valSize != 0 {
-			return fmt.Errorf("--val-size not be set when payload-type is pod")
+			return fmt.Errorf("--val-size must not be set when --payload-type is pod")
 		}
 		loaded, err := loadBasePod()
 		if err != nil {
@@ -131,22 +156,25 @@ func runEtcdPut(args []string) error {
 	}
 	defer cli.Close()
 
-	var rateLimiter flowcontrol.RateLimiter
-	if *qps > 0 {
-		rateLimiter = flowcontrol.NewTokenBucketRateLimiter(float32(*qps), int(*qps))
+	var metrics *requestMetrics
+	if *metricsAddress != "" {
+		reg := prometheus.NewRegistry()
+		metrics = newRequestMetrics(reg, "put")
+		server, err := serveMetrics(*metricsAddress, reg)
+		if err != nil {
+			return err
+		}
+		defer server.Close()
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	var rateLimiter flowcontrol.RateLimiter
+	if *qps > 0 {
+		// Below 1 QPS, rounding the burst down to zero would block every PUT.
+		rateLimiter = flowcontrol.NewTokenBucketRateLimiter(float32(*qps), max(1, int(*qps)))
+	}
 
-	// Handle graceful shutdown on OS signals
-	sigCh := make(chan os.Signal, 1)
-	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
-	go func() {
-		sig := <-sigCh
-		klog.Infof("Received signal %v, shutting down etcd-put workload...", sig)
-		cancel()
-	}()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 
 	// Start background compactor if interval is specified
 	if *compactInterval > 0 {
@@ -162,7 +190,8 @@ func runEtcdPut(args []string) error {
 		endpoints, *concurrency, *qps, *keyCount, *totalWrites, *payloadType, *compactInterval, *compactPhysical, *defragInterval)
 
 	var wg sync.WaitGroup
-	counter := atomic.Uint64{}
+	var counter atomic.Uint64
+	var succeeded atomic.Int64
 	for i := 0; i < *concurrency; i++ {
 		wg.Add(1)
 		go func(workerID int) {
@@ -195,7 +224,7 @@ func runEtcdPut(args []string) error {
 				}
 
 				keyIdx := seq % uint64(*keyCount)
-				key := fmt.Sprintf("%s%08d", *keyPrefix, keyIdx)
+				key := etcdKey(*keyPrefix, keyIdx)
 
 				var val string
 				if *payloadType == "pod" {
@@ -211,7 +240,10 @@ func runEtcdPut(args []string) error {
 				}
 
 				reqCtx, reqCancel := context.WithTimeout(ctx, *requestTimeout)
+				// Include client retries. Throttling and serialization happen before the timer starts.
+				start := metrics.start()
 				_, putErr := cli.Put(reqCtx, key, val)
+				metrics.finish(start, putErr)
 				reqCancel()
 
 				if putErr != nil {
@@ -219,13 +251,18 @@ func runEtcdPut(args []string) error {
 						return
 					}
 					klog.Warningf("Worker %d: Put key %s failed: %v", workerID, key, putErr)
+				} else if *totalWrites > 0 {
+					succeeded.Add(1)
 				}
 			}
 		}(i)
 	}
 
 	wg.Wait()
-	cancel()
+	// The benchmark expects the init Job to create every key.
+	if n := succeeded.Load(); *totalWrites > 0 && n != int64(*totalWrites) {
+		return fmt.Errorf("%d of %d PUTs succeeded", n, *totalWrites)
+	}
 	klog.Infof("etcd-put workload completed.")
 	return nil
 }

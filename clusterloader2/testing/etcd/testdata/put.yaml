@@ -1,0 +1,61 @@
+# Writers a and b each complete one PUT per second except during a stall from 100s to 160s.
+# Writer b first reports zero at 5s and starts writing at 30s.
+# It loses a minute of scrapes at 215s and again at 360s.
+# Writer z belongs to a different run.
+interval: 5s
+input_series:
+- series: 'request_benchmark_etcd_put_in_flight{job="benchmark-write-b"}'
+  values: '99+0x36'
+- series: 'request_benchmark_etcd_put_completed_total{job="benchmark-write-b",pod="z",outcome="success"}'
+  values: '0+500x36'
+# Only a reports in-flight requests at 10s. Both writers report a total of 7 at 30s.
+# The 8 in flight at 355s must not carry over into the next minute of missing scrapes.
+- series: 'request_benchmark_etcd_put_in_flight{job="benchmark-write-a",pod="a"}'
+  values: '0 0 9 0+0x2 4 0+0x64 1+0x49'
+- series: 'request_benchmark_etcd_put_in_flight{job="benchmark-write-a",pod="b"}'
+  values: '_x6 3 0+0x35 stale _x11 0+0x15 8 _x12 1+0x18'
+# No stale marker follows b's last scrape at 510s. Ignore the two peaks
+# while three clients overlap, then count a and the replacement.
+- series: 'request_benchmark_etcd_put_in_flight{job="benchmark-write-a",pod="replacement"}'
+  values: '_x101 9 9 2+0x18'
+- series: 'request_benchmark_etcd_put_completed_total{job="benchmark-write-a",pod="a",outcome="success"}'
+  values: '0+5x20 100+0x11 105+5x88'
+- series: 'request_benchmark_etcd_put_completed_total{job="benchmark-write-a",pod="b",outcome="success"}'
+  values: '_ 0+0x4 0+5x14 70+0x11 75+5x9 stale _x11 185+5x16 _x12 330+5x18'
+# The replacement starts at 505s. Both pods report through 510s.
+- series: 'request_benchmark_etcd_put_completed_total{job="benchmark-write-a",pod="replacement",outcome="success"}'
+  values: '_x101 0+5x20'
+# Through 90s, 156 requests start. Of those, 150 succeed, one times out,
+# two are canceled and three return other errors.
+- series: 'request_benchmark_etcd_put_started_total{job="benchmark-write-a",pod="a"}'
+  values: '0+5x11 61+5x5 96'
+- series: 'request_benchmark_etcd_put_started_total{job="benchmark-write-a",pod="b"}'
+  values: '_ 0+0x4 0+5x12'
+- series: 'request_benchmark_etcd_put_completed_total{job="benchmark-write-a",pod="a",outcome="canceled"}'
+  values: '0+0x17 2'
+- series: 'request_benchmark_etcd_put_completed_total{job="benchmark-write-a",pod="b",outcome="canceled"}'
+  values: '_ 0+0x17'
+- series: 'request_benchmark_etcd_put_completed_total{job="benchmark-write-a",pod="a",outcome="error"}'
+  values: '0+0x17 3'
+- series: 'request_benchmark_etcd_put_completed_total{job="benchmark-write-a",pod="b",outcome="error"}'
+  values: '_ 0+0x17'
+# Writer b stops reporting timeouts and its 20 ms bucket after 90s.
+# Writer a stops reporting the same bucket after 120s.
+- series: 'request_benchmark_etcd_put_completed_total{job="benchmark-write-a",pod="a",outcome="timeout"}'
+  values: '0+0x11 1+0x24'
+- series: 'request_benchmark_etcd_put_completed_total{job="benchmark-write-a",pod="b",outcome="timeout"}'
+  values: '_ 0+0x17'
+- series: 'request_benchmark_etcd_put_duration_seconds_bucket{job="benchmark-write-a",pod="a",le="0.01"}'
+  values: '0+5x20 100+0x11 105+5x3'
+- series: 'request_benchmark_etcd_put_duration_seconds_bucket{job="benchmark-write-a",pod="a",le="0.02"}'
+  values: '0+5x20 100+0x3'
+- series: 'request_benchmark_etcd_put_duration_seconds_bucket{job="benchmark-write-a",pod="a",le="+Inf"}'
+  values: '0+5x20 100+0x11 105+5x3'
+- series: 'request_benchmark_etcd_put_duration_seconds_bucket{job="benchmark-write-a",pod="b",le="0.01"}'
+  values: '_ 0+0x35'
+- series: 'request_benchmark_etcd_put_duration_seconds_bucket{job="benchmark-write-a",pod="b",le="0.02"}'
+  values: '_ 0+0x4 0+5x12'
+- series: 'request_benchmark_etcd_put_duration_seconds_bucket{job="benchmark-write-a",pod="b",le="+Inf"}'
+  values: '_ 0+0x4 0+5x14 70+0x11 75+5x3'
+- series: 'request_benchmark_etcd_put_duration_seconds_bucket{job="benchmark-write-b",pod="z",le="+Inf"}'
+  values: '0+500x18'

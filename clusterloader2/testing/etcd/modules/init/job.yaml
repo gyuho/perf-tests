@@ -1,4 +1,3 @@
-{{$image := DefaultParam .CL2_BENCHMARK_IMAGE "gcr.io/k8s-staging-perf-tests/perf-tests-util/request-benchmark:v0.0.23"}}
 {{$imagePullPolicy := DefaultParam .CL2_IMAGE_PULL_POLICY "IfNotPresent"}}
 {{$endpoints := DefaultParam .Endpoints "http://etcd-cluster-0:2379"}}
 {{$qps := DefaultParam .Qps 1000}}
@@ -25,7 +24,7 @@ spec:
       restartPolicy: OnFailure
       containers:
       - name: etcd-init
-        image: {{$image}}
+        image: {{.Image}}
         imagePullPolicy: {{$imagePullPolicy}}
         args:
         - etcd-put

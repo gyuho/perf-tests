@@ -5,7 +5,8 @@
 {{$storageSize := DefaultParam .CL2_ETCD_STORAGE_SIZE "64Gi"}}
 {{$storageClass := DefaultParam .CL2_ETCD_STORAGE_CLASS "ssd"}}
 
-{{$init := DefaultParam .CL2_ETCD_INIT true}}
+# Quoted overrides such as "false" are nonempty strings in templates.
+{{$init := Lowercase (printf "%v" (DefaultParam .CL2_ETCD_INIT true))}}
 {{$initQps := DefaultParam .CL2_ETCD_INIT_QPS 1000}}
 {{$initTimeout := DefaultParam .CL2_ETCD_INIT_TIMEOUT "15m"}}
 
@@ -19,6 +20,18 @@
 {{$keyPrefix := DefaultParam .CL2_ETCD_KEY_PREFIX "/registry/pods/default/pod-"}}
 {{$duration := DefaultParam .CL2_ETCD_BENCHMARK_DURATION "15m"}}
 {{$endpoints := DefaultParam .CL2_ETCD_ENDPOINTS "http://etcd-cluster-0:2379"}}
+
+{{$clientMetrics := Lowercase (printf "%v" (DefaultParam .CL2_ETCD_CLIENT_METRICS false))}}
+
+# Keep the original client for runs without client metrics.
+{{$imageTag := "v0.0.23"}}
+{{$clientGroup := ""}}
+{{if eq $clientMetrics "true" "1"}}
+{{$imageTag = "v0.0.25"}}
+# A unique job label keeps samples from earlier runs out of these queries.
+{{$clientGroup = Concat "benchmark-write-" (RandData 8)}}
+{{end}}
+{{$image := DefaultParam .CL2_BENCHMARK_IMAGE (Concat "gcr.io/k8s-staging-perf-tests/perf-tests-util/request-benchmark:" $imageTag)}}
 
 name: etcd-write-throughput
 namespace:
@@ -43,11 +56,13 @@ steps:
       storageSize: "{{$storageSize}}"
       storageClass: "{{$storageClass}}"
 
-{{if $init}}
+{{if eq $init "true" "1"}}
 - name: Create initial baseline etcd keys
   module:
     path: modules/init/config.yaml
     params:
+      image: {{$image}}
+      clientGroup: "{{$clientGroup}}"
       endpoints: "{{$endpoints}}"
       qps: {{$initQps}}
       keyCount: {{$keyCount}}
@@ -61,6 +76,8 @@ steps:
     path: modules/writer/config.yaml
     params:
       action: create
+      image: {{$image}}
+      clientGroup: "{{$clientGroup}}"
       replicas: {{$writerReplicas}}
       endpoints: "{{$endpoints}}"
       qps: {{$writerQps}}
@@ -76,6 +93,8 @@ steps:
     path: modules/measurements.yaml
     params:
       action: start
+      clientGroup: "{{$clientGroup}}"
+      writerReplicas: {{$writerReplicas}}
 
 - name: Run etcd write throughput benchmark duration
   measurements:
@@ -89,10 +108,14 @@ steps:
     path: modules/measurements.yaml
     params:
       action: gather
+      clientGroup: "{{$clientGroup}}"
+      writerReplicas: {{$writerReplicas}}
 
 - name: Teardown etcd write workload generators
   module:
     path: modules/writer/config.yaml
     params:
       action: delete
+      image: {{$image}}
+      clientGroup: "{{$clientGroup}}"
       replicas: 0

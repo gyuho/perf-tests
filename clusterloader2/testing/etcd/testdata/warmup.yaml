@@ -1,0 +1,7 @@
+interval: 2500ms
+input_series:
+# The measurement starts at 8s. Writer a's peak at 7.5s belongs to warm-up.
+- series: 'request_benchmark_etcd_put_in_flight{job="benchmark-write-a",pod="a"}'
+  values: '_ _ _ 12 _ 1'
+- series: 'request_benchmark_etcd_put_in_flight{job="benchmark-write-a",pod="b"}'
+  values: '_ _ _ _ 1 _ 1'

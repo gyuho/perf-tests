@@ -105,6 +105,43 @@ make test-local STORAGE_CLASS=standard
 For compaction measurements, use a longer duration than the default 90-second compaction interval.
 After loading the client image, use `make test STORAGE_CLASS=standard` to run without rebuilding it.
 
+## Client latency and throughput
+
+Client metrics are off by default. When enabled, CL2 uses `request-benchmark:v0.0.25` unless you set `CL2_BENCHMARK_IMAGE`.
+On Kind, `make test-local` builds and loads the client from this checkout.
+
+```sh
+CL2_ETCD_CLIENT_METRICS=true make test-local STORAGE_CLASS=standard
+```
+
+The Makefile sets `CL2_BENCHMARK_IMAGE` to `IMAGE_NAME`. Set `IMAGE_NAME` to use a different image with `make test`.
+
+CL2 stops if the init Job fails or times out.
+Once the pods start, CL2 waits up to three minutes for Prometheus to scrape every client.
+
+CL2 combines client histograms to estimate p50, p90 and p99 in seconds.
+Only successful requests count toward latency. CL2 reports an error if it cannot estimate p99.
+
+`EtcdClientPutLatency` includes client retries and excludes throttling and payload preparation.
+Check `EtcdClientPutRequests` for failures before comparing p99.
+Prometheus uses `increase()` to estimate each count over the full measurement window.
+Counts can be fractional and may not add up exactly.
+Completions can exceed starts when requests began before the measurement window.
+A timed-out PUT may still commit.
+
+Each counter and histogram bucket needs at least two samples per client.
+CL2 rejects gaps of 5.5 seconds or more at either end of the measurement period.
+All buckets in a client's histogram must have the same number of samples.
+For in-flight counts, CL2 uses only five-second intervals with a fresh sample from each expected client.
+It skips intervals where a pod and its replacement overlap. Short spikes can fall between scrapes.
+
+`EtcdClientPutThroughput` reports the average number of successful PUTs per second and the lowest one-minute rate.
+For the minimum, each client needs 13 fresh scrapes five seconds apart, all within the measurement period.
+CL2 skips minutes with a missing scrape, pod replacement or counter reset.
+If no minute qualifies, CL2 omits the minimum. Zero means no requests succeeded for a full minute.
+
+To query Prometheus directly, use the run's `benchmark-write-…` job label from the generated test config.
+
 ## Results and clean up
 
 ClusterLoader2 writes measurement reports to `report/` in this directory.

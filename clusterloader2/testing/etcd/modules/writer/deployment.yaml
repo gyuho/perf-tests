@@ -1,6 +1,6 @@
-{{$image := DefaultParam .CL2_BENCHMARK_IMAGE "gcr.io/k8s-staging-perf-tests/perf-tests-util/request-benchmark:v0.0.23"}}
 {{$imagePullPolicy := DefaultParam .CL2_IMAGE_PULL_POLICY "IfNotPresent"}}
 {{$endpoints := DefaultParam .Endpoints "http://etcd-cluster-0:2379"}}
+{{$group := or .ClientGroup "benchmark-write"}}
 {{$qps := DefaultParam .Qps 100}}
 {{$keyCount := DefaultParam .KeyCount 150000}}
 {{$keyPrefix := DefaultParam .KeyPrefix "/registry/pods/default/pod-"}}
@@ -16,7 +16,7 @@ kind: Deployment
 metadata:
   name: {{.Name}}
   labels:
-    group: benchmark-write
+    group: {{$group}}
 spec:
   replicas: {{.Replicas}}
   selector:
@@ -26,11 +26,11 @@ spec:
     metadata:
       labels:
         name: {{.Name}}
-        group: benchmark-write
+        group: {{$group}}
     spec:
       containers:
       - name: etcd-writer
-        image: {{$image}}
+        image: {{.Image}}
         imagePullPolicy: {{$imagePullPolicy}}
         args:
         - etcd-put
@@ -43,6 +43,9 @@ spec:
         - --compact-interval={{$compactInterval}}
         - --compact-physical={{$compactPhysical}}
         - --defrag-interval={{$defragInterval}}
+{{if .ClientGroup}}
+        - --metrics-address=:8080
+{{end}}
         ports:
         - name: metrics
           containerPort: 8080

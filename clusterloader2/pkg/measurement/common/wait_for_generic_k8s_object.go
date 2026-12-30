@@ -27,6 +27,7 @@ import (
 	"k8s.io/client-go/dynamic/dynamicinformer"
 	"k8s.io/client-go/tools/cache"
 	"k8s.io/klog/v2"
+	"k8s.io/perf-tests/clusterloader2/pkg/errors"
 	"k8s.io/perf-tests/clusterloader2/pkg/measurement"
 	measurementutil "k8s.io/perf-tests/clusterloader2/pkg/measurement/util"
 	"k8s.io/perf-tests/clusterloader2/pkg/util"
@@ -56,41 +57,53 @@ type waitForGenericK8sObjectsMeasurement struct{}
 // More here: https://github.com/kubernetes/community/blob/master/contributors/devel/sig-architecture/api-conventions.md#typical-status-properties
 // Measurement will timeout if not enough objects have required conditions.
 func (w *waitForGenericK8sObjectsMeasurement) Execute(config *measurement.Config) ([]measurement.Summary, error) {
-	groupVersionResource, err := getGroupVersionResource(config.Params)
+	isFatal, err := util.GetBoolOrDefault(config.Params, "isFatal", defaultIsFatal)
 	if err != nil {
 		return nil, err
+	}
+	err = w.wait(config)
+	if err != nil && isFatal {
+		return nil, errors.NewErrCritical(err)
+	}
+	return nil, err
+}
+
+func (w *waitForGenericK8sObjectsMeasurement) wait(config *measurement.Config) error {
+	groupVersionResource, err := getGroupVersionResource(config.Params)
+	if err != nil {
+		return err
 	}
 	namespaces, err := getNamespaces(config.ClusterFramework.GetAutomanagedNamespacePrefix(), config.Params)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	timeout, err := util.GetDurationOrDefault(config.Params, "timeout", defaultWaitForGenericK8sObjectsTimeout)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	refreshInterval, err := util.GetDurationOrDefault(config.Params, "refreshInterval", defaultWaitForGenericK8sObjectsInterval)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	successfulConditions, err := util.GetStringArrayOrDefault(config.Params, "successfulConditions", []string{})
 	if err != nil {
-		return nil, err
+		return err
 	}
 	failedConditions, err := util.GetStringArrayOrDefault(config.Params, "failedConditions", []string{})
 	if err != nil {
-		return nil, err
+		return err
 	}
 	minDesiredObjectCount, err := util.GetInt(config.Params, "minDesiredObjectCount")
 	if err != nil {
-		return nil, err
+		return err
 	}
 	maxFailedObjectCount, err := util.GetIntOrDefault(config.Params, "maxFailedObjectCount", 0)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	labelSelector, err := getLabelSelector(config.Params)
 	if err != nil {
-		return nil, err
+		return err
 	}
 
 	ctx, cancel := context.WithTimeout(context.TODO(), timeout)
@@ -114,7 +127,7 @@ func (w *waitForGenericK8sObjectsMeasurement) Execute(config *measurement.Config
 		typedClient := config.ClusterFramework.GetClientSets().GetClient()
 		podsIndexer, err := podIndexerFactory.PodsIndexer(typedClient)
 		if err != nil {
-			return nil, fmt.Errorf("failed to retrieve shared pods indexer: %w", err)
+			return fmt.Errorf("failed to retrieve shared pods indexer: %w", err)
 		}
 		options.GenericLister = cache.NewGenericLister(podsIndexer.GetIndexer(), groupVersionResource.GroupResource())
 	} else {
@@ -131,7 +144,7 @@ func (w *waitForGenericK8sObjectsMeasurement) Execute(config *measurement.Config
 		informerFactory.WaitForCacheSync(ctx.Done())
 	}
 
-	return nil, measurementutil.WaitForGenericK8sObjects(ctx, options)
+	return measurementutil.WaitForGenericK8sObjects(ctx, options)
 }
 
 // Dispose cleans up after the measurement.
