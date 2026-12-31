@@ -22,12 +22,14 @@
 {{$endpoints := DefaultParam .CL2_ETCD_ENDPOINTS "http://etcd-cluster-0:2379"}}
 
 {{$clientMetrics := Lowercase (printf "%v" (DefaultParam .CL2_ETCD_CLIENT_METRICS false))}}
+{{$getQps := AddFloat (DefaultParam .CL2_ETCD_GET_QPS 0)}}
+{{$listQps := AddFloat (DefaultParam .CL2_ETCD_LIST_QPS 0)}}
 
 # Keep the original client for runs without client metrics.
 {{$imageTag := "v0.0.23"}}
 {{$clientGroup := ""}}
-{{if eq $clientMetrics "true" "1"}}
-{{$imageTag = "v0.0.25"}}
+{{if or (eq $clientMetrics "true" "1") $getQps $listQps}}
+{{$imageTag = "v0.0.26"}}
 # A unique job label keeps samples from earlier runs out of these queries.
 {{$clientGroup = Concat "benchmark-write-" (RandData 8)}}
 {{end}}
@@ -78,6 +80,8 @@ steps:
       action: create
       image: {{$image}}
       clientGroup: "{{$clientGroup}}"
+      getQps: {{$getQps}}
+      listQps: {{$listQps}}
       replicas: {{$writerReplicas}}
       endpoints: "{{$endpoints}}"
       qps: {{$writerQps}}
@@ -94,6 +98,8 @@ steps:
     params:
       action: start
       clientGroup: "{{$clientGroup}}"
+      getQps: {{$getQps}}
+      listQps: {{$listQps}}
       writerReplicas: {{$writerReplicas}}
 
 - name: Run etcd write throughput benchmark duration
@@ -109,6 +115,8 @@ steps:
     params:
       action: gather
       clientGroup: "{{$clientGroup}}"
+      getQps: {{$getQps}}
+      listQps: {{$listQps}}
       writerReplicas: {{$writerReplicas}}
 
 - name: Teardown etcd write workload generators
@@ -118,4 +126,6 @@ steps:
       action: delete
       image: {{$image}}
       clientGroup: "{{$clientGroup}}"
+      getQps: {{$getQps}}
+      listQps: {{$listQps}}
       replicas: 0

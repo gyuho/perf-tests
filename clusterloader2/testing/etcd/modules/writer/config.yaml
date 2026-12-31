@@ -3,6 +3,7 @@
 {{$action := DefaultParam .action "create"}}
 {{$namePrefix := DefaultParam .namePrefix "etcd-writer-"}}
 {{$replicas := DefaultParam .replicas 10}}
+{{$clients := $replicas}}
 {{$qps := DefaultParam .qps 100}}
 {{$keyCount := DefaultParam .keyCount 150000}}
 {{$payloadType := DefaultParam .payloadType "pod"}}
@@ -41,6 +42,22 @@ steps:
       templateFillMap:
         ClientGroup: {{.clientGroup}}
 {{end}}
+{{if or .getQps .listQps}}
+{{$clients = AddInt $replicas 1}}
+    # One reader keeps the target read rate independent of the writer count.
+    - basename: etcd-reader
+      objectTemplatePath: modules/writer/deployment.yaml
+      templateFillMap:
+        Image: {{.image}}
+        Reader: true
+        ClientGroup: {{.clientGroup}}
+        GetQps: {{DefaultParam .getQps 0}}
+        ListQps: {{DefaultParam .listQps 0}}
+        Replicas: {{IfThenElse (eq $action "create") 1 0}}
+        KeyCount: {{$keyCount}}
+        KeyPrefix: {{$keyPrefix}}
+        Endpoints: {{$endpoints}}
+{{end}}
     - basename: {{$namePrefix}}deploy
       objectTemplatePath: modules/writer/deployment.yaml
       templateFillMap:
@@ -73,6 +90,6 @@ steps:
     Identifier: WaitForEtcdClientScrapes
     Params:
       job: {{.clientGroup}}
-      minTargets: {{$replicas}}
+      minTargets: {{$clients}}
 {{end}}
 

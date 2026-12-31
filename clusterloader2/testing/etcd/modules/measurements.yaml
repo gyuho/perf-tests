@@ -121,18 +121,22 @@ steps:
   # one client's buckets cover less time than the others.
 {{$incomplete := `count_over_time(%[1]s[%%v]) unless (increase(%[1]s[%%v]) and timestamp(%[1]s) > time() - 5.5)`}}
 {{$atStart := `min_over_time((timestamp(%s) - scalar(%s) >= 0)[%%v:5s]) < 5.5`}}
-{{$clients := .writerReplicas}}
-{{$metric := "request_benchmark_etcd_put"}}
+{{$operations := "Put"}}
+{{if .getQps}}{{$operations = Concat $operations ",Get"}}{{end}}
+{{if .listQps}}{{$operations = Concat $operations ",List,ListPage"}}{{end}}
+{{range $operation := StringSplit $operations}}
+{{$clients := IfThenElse (eq $operation "Put") $.writerReplicas 1}}
+{{$metric := Concat "request_benchmark_etcd_" (IfThenElse (eq $operation "ListPage") "list_page" (Lowercase $operation))}}
 {{$success := printf `%s_completed_total{job=%q,outcome="success"}` $metric $job}}
 {{$buckets := printf `%s_duration_seconds_bucket{job=%q}` $metric $job}}
 {{$infBucket := printf `%s_duration_seconds_bucket{job=%q,le="+Inf"}` $metric $job}}
 {{$bucketScrapes := printf `count_over_time(%s[%%v])` $buckets}}
-  - Identifier: EtcdClientPutLatency
+  - Identifier: EtcdClient{{$operation}}Latency
     Method: GenericPrometheusQuery
     Params:
       action: {{$action}}
       enableViolations: true
-      metricName: EtcdClientPutLatency
+      metricName: EtcdClient{{$operation}}Latency
       metricVersion: v1
       unit: s
       queries:
@@ -149,12 +153,12 @@ steps:
         requireSamples: {{eq $percentile "99"}}
 {{end}}
 
-  - Identifier: EtcdClientPutRequests
+  - Identifier: EtcdClient{{$operation}}Requests
     Method: GenericPrometheusQuery
     Params:
       action: {{$action}}
       enableViolations: true
-      metricName: EtcdClientPutRequests
+      metricName: EtcdClient{{$operation}}Requests
       metricVersion: v1
       unit: requests
       queries:
@@ -186,27 +190,27 @@ steps:
           )[%v:5s])
 {{end}}
 
-  - Identifier: EtcdClientPutThroughput
+  - Identifier: EtcdClient{{$operation}}Throughput
     Method: GenericPrometheusQuery
     Params:
       action: {{$action}}
       enableViolations: true
-      metricName: EtcdClientPutThroughput
+      metricName: EtcdClient{{$operation}}Throughput
       metricVersion: v1
       unit: ops/s
       queries:
-      - name: PutThroughput_Avg
+      - name: {{$operation}}Throughput_Avg
         query: >-
           sum(rate({{$success}}[%v]))
           and count(rate({{$success}}[%v])) == {{$clients}}
           unless on() ({{printf $incomplete $success}})
           and count({{printf $atStart $success $windowStart}}) == {{$clients}}
         requireSamples: true
-      # A 1m range can cover just 55s of scrapes and miss a completion.
+      # A 1m range can cover just 55s of scrapes and miss a slow LIST.
       # Compare counters a minute apart and skip gaps, resets and pod replacements.
       # The extra second in [61s:5s] keeps all 13 steps, including both endpoints.
 {{$scrapes := printf `(timestamp(%s) > time() - 5)[61s:5s]` $success}}
-      - name: PutThroughput_Min
+      - name: {{$operation}}Throughput_Min
         query: >-
           min_over_time((
             sum({{$success}} - {{$success}} offset 1m) / 60
@@ -215,6 +219,7 @@ steps:
             and min(min_over_time({{$scrapes}})) >= {{$windowStart}}
             and sum(resets({{$success}}[61s:5s])) == 0
           )[%v:5s])
+{{end}}
 {{end}}
 
   # === Etcd Disk & Storage ===

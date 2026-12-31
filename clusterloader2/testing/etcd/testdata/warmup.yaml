@@ -5,3 +5,7 @@ input_series:
   values: '_ _ _ 12 _ 1'
 - series: 'request_benchmark_etcd_put_in_flight{job="benchmark-write-a",pod="b"}'
   values: '_ _ _ _ 1 _ 1'
+# One LIST finishes between the scrapes at 2.5s and 7.5s.
+# The counter resets at 67.5s.
+- series: 'request_benchmark_etcd_list_completed_total{job="benchmark-write-a",outcome="success"}'
+  values: '_ 0 _ 1 _ 1 _ 1 _ 1 _ 1 _ 1 _ 1 _ 1 _ 1 _ 1 _ 1 _ 1 _ 0'

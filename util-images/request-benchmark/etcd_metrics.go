@@ -39,7 +39,11 @@ type requestMetrics struct {
 }
 
 func newRequestMetrics(reg prometheus.Registerer, op string) *requestMetrics {
+	// A LIST can span hundreds of pages, each with its own timeout.
 	buckets := prometheus.ExponentialBucketsRange(0.0001, 10, 51)
+	if op == "list" {
+		buckets = prometheus.ExponentialBucketsRange(0.0001, 1000, 71)
+	}
 	prefix := "request_benchmark_etcd_" + op + "_"
 	m := &requestMetrics{
 		started: prometheus.NewCounter(prometheus.CounterOpts{

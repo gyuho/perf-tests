@@ -55,14 +55,21 @@ func moduleSteps(t *testing.T, path string, params map[string]any) []*api.Step {
 }
 
 func TestClientMetricOverrides(t *testing.T) {
+	// Quoted YAML overrides reach the template as strings, even for zero rates.
 	for _, tc := range []struct {
-		metrics string
-		want    []string
+		metrics, get, list string
+		want               []string
 	}{
-		{"false", nil},
-		{"true", []string{"EtcdClientPutLatency"}},
+		{"false", "0", "0.0", nil},
+		{"true", "0", "0", []string{"EtcdClientPutLatency"}},
+		{"false", "10", "0", []string{"EtcdClientPutLatency", "EtcdClientGetLatency"}},
+		{"false", "0", "0.2", []string{"EtcdClientPutLatency", "EtcdClientListLatency", "EtcdClientListPageLatency"}},
 	} {
-		overrides := map[string]any{"CL2_ETCD_CLIENT_METRICS": tc.metrics}
+		overrides := map[string]any{
+			"CL2_ETCD_CLIENT_METRICS": tc.metrics,
+			"CL2_ETCD_GET_QPS":        tc.get,
+			"CL2_ETCD_LIST_QPS":       tc.list,
+		}
 		var got []string
 		for _, step := range moduleSteps(t, "config.yaml", overrides) {
 			if step.Module.Path != "modules/measurements.yaml" || step.Module.Params["action"] != "start" {
@@ -89,7 +96,8 @@ func TestClientImage(t *testing.T) {
 		want      string
 	}{
 		{nil, image + "v0.0.23"},
-		{map[string]any{"CL2_ETCD_CLIENT_METRICS": true}, image + "v0.0.25"},
+		{map[string]any{"CL2_ETCD_CLIENT_METRICS": true}, image + "v0.0.26"},
+		{map[string]any{"CL2_ETCD_LIST_QPS": 0.2}, image + "v0.0.26"},
 		{map[string]any{"CL2_ETCD_CLIENT_METRICS": true, "CL2_BENCHMARK_IMAGE": "local:dev"}, "local:dev"},
 	} {
 		// The init Job, workload and scale-down must use the same client.
@@ -143,10 +151,17 @@ func TestWaitForClientScrapes(t *testing.T) {
 	require.NoError(t, err)
 	defer wait.Dispose()
 
-	for _, replicas := range []int{1, 2} {
+	for _, tc := range []struct {
+		writers int
+		listQPS float64
+	}{
+		{1, 0},
+		{2, 0},
+		{1, 0.2},
+	} {
 		params := map[string]any{
 			"action": "create", "clientGroup": "benchmark-write-a",
-			"replicas": replicas,
+			"replicas": tc.writers, "listQps": tc.listQPS,
 		}
 		steps := moduleSteps(t, "modules/writer/config.yaml", params)
 		require.GreaterOrEqual(t, len(steps), 2)
@@ -160,7 +175,7 @@ func TestWaitForClientScrapes(t *testing.T) {
 
 		scrapes[0].Params["timeout"] = "1s"
 		_, err := wait.Execute(&measurement.Config{Params: scrapes[0].Params, PrometheusFramework: prometheus})
-		if replicas > 1 {
+		if tc.writers > 1 || tc.listQPS > 0 {
 			require.ErrorIs(t, err, errors.ErrCritical)
 			require.ErrorContains(t, err, "waiting for 2 Prometheus targets")
 		} else {
@@ -242,6 +257,7 @@ func clientMeasurements(t *testing.T) []*api.Measurement {
 	t.Helper()
 	steps := moduleSteps(t, "modules/measurements.yaml", map[string]any{
 		"action": "start", "clientGroup": "benchmark-write-a", "writerReplicas": 2,
+		"getQps": 10, "listQps": 0.2,
 	})
 	require.Len(t, steps, 1)
 	return steps[0].Measurements
@@ -278,7 +294,9 @@ func TestClientLatencyRequiresSamples(t *testing.T) {
 			require.ErrorContains(t, err, "Perc99")
 		})
 	}
-	require.Equal(t, []string{"EtcdClientPutLatency"}, checked)
+	require.ElementsMatch(t, []string{
+		"EtcdClientPutLatency", "EtcdClientGetLatency", "EtcdClientListLatency", "EtcdClientListPageLatency",
+	}, checked)
 }
 
 func clientQueries(t *testing.T, identifiers ...string) map[string]string {
@@ -302,7 +320,7 @@ func TestClientScrapeOffsets(t *testing.T) {
 	require.NoError(t, err)
 	defer executor.Close()
 
-	queries := clientQueries(t, "EtcdClientPutRequests")
+	queries := clientQueries(t, "EtcdClientPutRequests", "EtcdClientListThroughput")
 	// At 10s, writer a's latest sample still comes from warm-up.
 	for _, name := range []string{"InFlight_Avg", "InFlight_Max"} {
 		samples, err := executor.Query(queries[name], time.Unix(98, 0))
@@ -310,6 +328,19 @@ func TestClientScrapeOffsets(t *testing.T) {
 		require.Len(t, samples, 1, name)
 		require.Equal(t, 2.0, float64(samples[0].Value), name)
 	}
+
+	// The scrapes at 2.5s and 62.5s span one LIST. A range starting at 5s
+	// misses the first scrape and reports zero completions.
+	minimum := queries["ListThroughput_Min"]
+	samples, err := executor.Query(minimum, time.Unix(65, 0))
+	require.NoError(t, err)
+	require.Len(t, samples, 1)
+	require.InDelta(t, 1.0/60, float64(samples[0].Value), 1e-9)
+
+	// Now the 2.5s scrape precedes the measurement. The next minute spans a reset.
+	samples, err = executor.Query(minimum, time.Unix(93, 0))
+	require.NoError(t, err)
+	require.Empty(t, samples)
 }
 
 func TestClientPutQueries(t *testing.T) {

@@ -107,7 +107,7 @@ After loading the client image, use `make test STORAGE_CLASS=standard` to run wi
 
 ## Client latency and throughput
 
-Client metrics are off by default. When enabled, CL2 uses `request-benchmark:v0.0.25` unless you set `CL2_BENCHMARK_IMAGE`.
+Client metrics are off by default. When enabled, CL2 uses `request-benchmark:v0.0.26` unless you set `CL2_BENCHMARK_IMAGE`.
 On Kind, `make test-local` builds and loads the client from this checkout.
 
 ```sh
@@ -119,11 +119,28 @@ The Makefile sets `CL2_BENCHMARK_IMAGE` to `IMAGE_NAME`. Set `IMAGE_NAME` to use
 CL2 stops if the init Job fails or times out.
 Once the pods start, CL2 waits up to three minutes for Prometheus to scrape every client.
 
+A positive GET or LIST rate enables PUT metrics and starts one reader pod, regardless of the writer count.
+If you skip initialization, make sure the keys already exist.
+
+```sh
+CL2_ETCD_GET_QPS=10 CL2_ETCD_LIST_QPS=0.2 CL2_ETCD_LIST_PAGE_SIZE=500 \
+make test-local STORAGE_CLASS=standard
+```
+
+This sends up to 10 linearizable GETs per second and starts at most one LIST every five seconds.
+Scans never overlap. Each page reads up to 500 keys at the first page's revision.
+Each GET or LIST page has a five-second timeout.
+
 CL2 combines client histograms to estimate p50, p90 and p99 in seconds.
 Only successful requests count toward latency. CL2 reports an error if it cannot estimate p99.
 
-`EtcdClientPutLatency` includes client retries and excludes throttling and payload preparation.
-Check `EtcdClientPutRequests` for failures before comparing p99.
+- `EtcdClientPutLatency`, `EtcdClientGetLatency` and `EtcdClientListPageLatency` include retries.
+  They exclude throttling, payload preparation and response validation.
+- `EtcdClientListLatency` times the full scan, including pagination and validation.
+  Successful pages still count toward page latency if the scan fails.
+
+Check each operation's `Requests` report for failures before comparing p99.
+A GET fails if the key is missing. A LIST fails if a page is invalid or the total key count is wrong.
 Prometheus uses `increase()` to estimate each count over the full measurement window.
 Counts can be fractional and may not add up exactly.
 Completions can exceed starts when requests began before the measurement window.
@@ -135,7 +152,7 @@ All buckets in a client's histogram must have the same number of samples.
 For in-flight counts, CL2 uses only five-second intervals with a fresh sample from each expected client.
 It skips intervals where a pod and its replacement overlap. Short spikes can fall between scrapes.
 
-`EtcdClientPutThroughput` reports the average number of successful PUTs per second and the lowest one-minute rate.
+`Throughput` reports the average number of successful operations per second and the lowest one-minute rate.
 For the minimum, each client needs 13 fresh scrapes five seconds apart, all within the measurement period.
 CL2 skips minutes with a missing scrape, pod replacement or counter reset.
 If no minute qualifies, CL2 omits the minimum. Zero means no requests succeeded for a full minute.

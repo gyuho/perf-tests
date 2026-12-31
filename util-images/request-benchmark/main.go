@@ -30,6 +30,7 @@ func main() {
 
 Subcommands:
   etcd-put  Send Put requests to an etcd cluster
+  etcd-read Read individual keys and paginated ranges from etcd
   http      Send HTTP requests to the apiserver (default when no subcommand given)
   informer  Start informers and measure sync time
   patch     Send Strategic Merge Patch requests to target Pods
@@ -50,6 +51,10 @@ Run 'request-benchmark <subcommand> --help' for subcommand-specific flags.
 		if err := runEtcdPut(args); err != nil {
 			log.Fatal(err)
 		}
+	case "etcd-read":
+		if err := runEtcdRead(args); err != nil {
+			log.Fatal(err)
+		}
 	case "http":
 		if err := runHTTP(args); err != nil {
 			log.Fatal(err)
@@ -67,6 +72,6 @@ Run 'request-benchmark <subcommand> --help' for subcommand-specific flags.
 			log.Fatal(err)
 		}
 	default:
-		log.Fatalf("unknown subcommand %q, valid: etcd-put, http, informer, patch, watch", mode)
+		log.Fatalf("unknown subcommand %q, valid: etcd-put, etcd-read, http, informer, patch, watch", mode)
 	}
 }

@@ -1,5 +1,6 @@
 {{$imagePullPolicy := DefaultParam .CL2_IMAGE_PULL_POLICY "IfNotPresent"}}
 {{$endpoints := DefaultParam .Endpoints "http://etcd-cluster-0:2379"}}
+{{$reader := DefaultParam .Reader false}}
 {{$group := or .ClientGroup "benchmark-write"}}
 {{$qps := DefaultParam .Qps 100}}
 {{$keyCount := DefaultParam .KeyCount 150000}}
@@ -29,20 +30,30 @@ spec:
         group: {{$group}}
     spec:
       containers:
-      - name: etcd-writer
+      - name: {{IfThenElse $reader "etcd-reader" "etcd-writer"}}
         image: {{.Image}}
         imagePullPolicy: {{$imagePullPolicy}}
         args:
-        - etcd-put
+        - {{IfThenElse $reader "etcd-read" "etcd-put"}}
         - --endpoints={{$endpoints}}
+{{if $reader}}
+        - --get-qps={{.GetQps}}
+        - --list-qps={{.ListQps}}
+{{if .ListQps}}
+        - --list-page-size={{DefaultParam .CL2_ETCD_LIST_PAGE_SIZE 500}}
+{{end}}
+{{else}}
         - --qps={{$qps}}
         - --concurrency=10
+{{end}}
         - --key-count={{$keyCount}}
         - --key-prefix={{$keyPrefix}}
+{{if not $reader}}
         - --payload-type={{$payloadType}}
         - --compact-interval={{$compactInterval}}
         - --compact-physical={{$compactPhysical}}
         - --defrag-interval={{$defragInterval}}
+{{end}}
 {{if .ClientGroup}}
         - --metrics-address=:8080
 {{end}}
